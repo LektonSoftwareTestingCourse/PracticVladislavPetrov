@@ -1,0 +1,196 @@
+name: smp-api-tests
+
+x-java-env: &java-env
+  SERVER_PORT: '8080'
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: '5432'
+  POSTGRES_DB: api_tests
+  POSTGRES_USER: api_tests
+  POSTGRES_PASSWORD: api_tests
+  SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT: '2000'
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_PORT: '5672'
+  SPRING_RABBITMQ_USERNAME: api_tests
+  SPRING_RABBITMQ_PASSWORD: api_tests
+  SPRING_RABBITMQ_CONNECTION_TIMEOUT: 1s
+  SPRING_AMQP_DESERIALIZATION_TRUST_ALL: 'true'
+  SPRING_FLYWAY_BASELINE_ON_MIGRATE: 'true'
+  SPRING_FLYWAY_BASELINE_VERSION: '0'
+  SWITCH_URL: http://fault-proxy:8082
+  AUTH_URL: http://fault-proxy:8083
+  CARD_MGMT_URL: http://fault-proxy:8081
+  LOGGER_URL: http://fault-proxy:8088
+  GATEWAY_URL: http://gateway:8080
+  TERMINAL_SIM_URL: http://terminal-simulator:8080
+  MERCHANT_SIM_URL: http://merchant-acquirer:8080
+  MERCHANT_URL: http://merchant-acquirer:8080
+  BIN_LOOKUP_URL: http://bin-lookup:8080
+
+x-build: &build
+  context: ../..
+  dockerfile: services/api-tests/Dockerfile
+
+x-java: &java
+  environment: *java-env
+  mem_limit: 420m
+  depends_on: &infrastructure
+    postgres: {condition: service_healthy}
+    rabbitmq: {condition: service_healthy}
+    fault-proxy: {condition: service_healthy}
+  healthcheck: &health
+    test: [CMD, wget, -qO-, 'http://localhost:8080/health']
+    interval: 3s
+    timeout: 3s
+    retries: 40
+    start_period: 30s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: api_tests
+      POSTGRES_USER: api_tests
+      POSTGRES_PASSWORD: api_tests
+    volumes: [api_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U api_tests -d api_tests]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    mem_limit: 384m
+    environment:
+      RABBITMQ_DEFAULT_USER: api_tests
+      RABBITMQ_DEFAULT_PASS: api_tests
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_running]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  fault-proxy:
+    image: python:3.13-alpine
+    command: [python, /app/fault_proxy.py]
+    volumes: ['./fault_proxy.py:/app/fault_proxy.py:ro']
+    ports: ['127.0.0.1:18089:8080']
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  card-management:
+    <<: *java
+    image: smp-api-tests/card-management:local
+    build:
+      <<: *build
+      args: {SERVICE: card-management}
+    ports: ['127.0.0.1:18081:8080']
+
+  authorization:
+    <<: *java
+    image: smp-api-tests/authorization:local
+    build:
+      <<: *build
+      args: {SERVICE: authorization}
+    ports: ['127.0.0.1:18083:8080']
+    depends_on:
+      <<: *infrastructure
+      card-management: {condition: service_healthy}
+
+  switch:
+    <<: *java
+    image: smp-api-tests/switch:local
+    build:
+      <<: *build
+      args: {SERVICE: switch}
+    ports: ['127.0.0.1:18082:8080']
+    depends_on:
+      <<: *infrastructure
+      authorization: {condition: service_healthy}
+
+  transaction-logger:
+    <<: *java
+    image: smp-api-tests/transaction-logger:local
+    build:
+      <<: *build
+      args: {SERVICE: transaction-logger}
+    ports: ['127.0.0.1:18088:8080']
+
+  gateway:
+    <<: *java
+    image: smp-api-tests/gateway:local
+    build:
+      <<: *build
+      args: {SERVICE: gateway}
+    ports: ['127.0.0.1:18080:8080']
+    depends_on:
+      <<: *infrastructure
+      switch: {condition: service_healthy}
+
+  terminal-simulator:
+    <<: *java
+    image: smp-api-tests/terminal-simulator:local
+    build:
+      <<: *build
+      args: {SERVICE: terminal-simulator}
+    ports: ['127.0.0.1:18085:8080']
+    depends_on:
+      <<: *infrastructure
+      gateway: {condition: service_healthy}
+
+  merchant-acquirer:
+    <<: *java
+    image: smp-api-tests/merchant-acquirer:local
+    build:
+      <<: *build
+      args: {SERVICE: merchant-acquirer}
+    ports: ['127.0.0.1:18084:8080']
+    depends_on:
+      <<: *infrastructure
+      gateway: {condition: service_healthy}
+
+  bin-lookup:
+    <<: *java
+    image: smp-api-tests/bin-lookup:local
+    build:
+      <<: *build
+      args: {SERVICE: bin-lookup}
+    ports: ['127.0.0.1:18096:8080']
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO-, 'http://localhost:8080/actuator/health']
+
+  notification-service:
+    <<: *java
+    image: smp-api-tests/notification-service:local
+    build:
+      <<: *build
+      args: {SERVICE: notification-service}
+    ports: ['127.0.0.1:18097:8080']
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO-, 'http://localhost:8080/actuator/health']
+    environment:
+      <<: *java-env
+      SPRING_FLYWAY_TABLE: flyway_schema_history_notification
+
+  gateway-limited:
+    <<: *java
+    image: smp-api-tests/gateway:local
+    build:
+      <<: *build
+      args: {SERVICE: gateway}
+    ports: ['127.0.0.1:18090:8080']
+    depends_on:
+      <<: *infrastructure
+      switch: {condition: service_healthy}
+    environment:
+      <<: *java-env
+      TRANSACTIONS_RATE_LIMIT_CAPACITY: '1'
+      TRANSACTIONS_RATE_LIMIT_REFILL_PER_SECOND: '1'
+
+volumes:
+  api_data:
