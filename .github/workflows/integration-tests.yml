@@ -1,0 +1,48 @@
+name: Practice 6 integration tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['practice-6-*']
+
+jobs:
+  integration-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run integration tests twice
+        shell: bash
+        run: |
+          for run in 1 2
+          do
+            results="$RUNNER_TEMP/practice-6/run-$run"
+            mkdir -p "$results"
+            status=0
+            services/mvnw -B -ntp -f services/pom.xml -Pintegration-tests clean verify 2>&1 |
+              tee "$results/maven.log" || status=$?
+            for module in card-management authorization transaction-logger switch
+            do
+              reports="services/$module/target/failsafe-reports"
+              if [[ -d "$reports" ]]
+              then
+                cp -R "$reports" "$results/$module"
+              fi
+            done
+            if [[ "$status" != 0 ]]
+            then
+              exit "$status"
+            fi
+          done
+      - name: Upload integration test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: practice-6-integration-results
+          path: ${{ runner.temp }}/practice-6/
+          if-no-files-found: error
