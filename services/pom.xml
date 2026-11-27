@@ -31,6 +31,7 @@
         <checkstyle.version>3.6.0</checkstyle.version>
         <maven-compiler-plugin.version>3.15.0</maven-compiler-plugin.version>
         <jacoco.version>0.8.13</jacoco.version>
+        <testcontainers.version>1.21.4</testcontainers.version>
         <jacocoArgLine></jacocoArgLine>
         <!-- E2E require docker compose; enabled via -Pe2e-tests -->
         <skipE2eTests>true</skipE2eTests>
